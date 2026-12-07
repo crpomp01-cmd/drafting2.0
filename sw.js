@@ -1,7 +1,7 @@
-// Field Drafting Sheet offline support.
-// Change VERSION whenever you upload new files, so phones fetch the update.
-const VERSION='fds-1';
-const SHELL=['./','./index.html','./manifest.webmanifest','./apple-touch-icon.png','./icon-192.png','./icon-512.png'];
+// Field Drafting Sheet: offline support.
+// Change VERSION whenever you upload a new index.html, so installed copies pick up the update.
+const VERSION='fds-2';
+const SHELL=['./','./index.html','./manifest.webmanifest','./apple-touch-icon.png','./icon-192.png','./icon-512.png','./icon-maskable-512.png'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(VERSION).then(c=>c.addAll(SHELL)).then(()=>self.skipWaiting()));});
 self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==VERSION).map(k=>caches.delete(k)))).then(()=>self.clients.claim()));});
 self.addEventListener('fetch',e=>{
