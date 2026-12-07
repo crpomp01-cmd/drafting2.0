@@ -4,11 +4,12 @@ WHAT'S IN THIS FOLDER
   index.html             the app
   manifest.webmanifest   app name and icons for the Home Screen
   sw.js                  lets the app work offline
-  apple-touch-icon.png, icon-192.png, icon-512.png, icon-maskable-512.png   app icons
+  apple-touch-icon.png, icon-192.png, icon-512.png, icon-maskable-512.png   Home Screen icons
+  favicon.svg, favicon.ico   browser tab icon
 
 1. PUT IT ONLINE (free, GitHub Pages, easiest on a computer)
   a. Sign in at github.com and create a new PUBLIC repository, e.g. "drafting".
-  b. Click "uploading an existing file" and drag in all 7 files above
+  b. Click "uploading an existing file" and drag in all 9 files above
      (the files themselves, not the folder; index.html must be at the top level).
   c. Click "Commit changes".
   d. Settings > Pages > Source "Deploy from a branch", Branch "main", folder "/ (root)", Save.
@@ -29,7 +30,7 @@ WHAT'S IN THIS FOLDER
 
 4. UPDATING LATER
   a. Upload the new index.html to the repository (Add file > Upload files).
-  b. Edit sw.js and change VERSION, e.g. 'fds-2' to 'fds-3', then commit.
+  b. Edit sw.js and change VERSION, e.g. 'fds-4' to 'fds-5', then commit.
   c. Open the app on your phone twice: the first launch downloads the update.
 
 TROUBLESHOOTING
