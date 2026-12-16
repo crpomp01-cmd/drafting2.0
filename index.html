@@ -289,6 +289,9 @@ dialog::backdrop{background:rgba(10,18,16,.45)}
 .northdial svg{display:block;width:100%;height:100%}
 .northrow input[type=range]{flex:1 1 160px;accent-color:var(--accent);min-height:32px}
 .tag{display:inline-block;font-size:11.5px;font-weight:700;letter-spacing:.03em;padding:1px 6px;border-radius:4px;background:var(--accent-soft);color:var(--ink);margin-right:4px}
+.geoset{grid-column:1/-1;display:flex;flex-direction:column;gap:6px;padding:10px;border:1px dashed var(--grid-major);border-radius:6px;background:var(--panel)}
+.geoset .note{margin:0}
+.geogrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}
 .warnline{margin:0;padding:8px 10px;border-radius:5px;background:var(--accent-soft);color:var(--ink);font-size:14px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .progress{height:6px;background:var(--rule);border-radius:3px;overflow:hidden}
 .progress>i{display:block;height:100%;width:0;background:var(--accent);transition:width .2s}
@@ -397,6 +400,8 @@ dialog::backdrop{background:rgba(10,18,16,.45)}
       <li><b>PDF</b> and <b>DOCX</b>: pick the paper size (or a custom size) and a scale such as 1:20. Print at 100% to keep the scale true.</li>
       <li><b>PNG</b>, <b>JPG</b> and <b>MP4</b>: pick a pixel size. The video draws the outlines point by point.</li>
       <li><b>CSV</b>, <b>XLSX</b>, <b>JSON</b>, <b>XML</b> and <b>TXT</b> carry the measurements as data.</li>
+      <li><b>DXF</b> opens in CAD programs, <b>SHP</b> (a zipped shapefile set) in QGIS or ArcGIS. Tick <b>Use real-world UTM coordinates</b> to place the plan on the map.</li>
+      <li><b>GeoPDF</b> is a map PDF that GIS and mapping apps can locate. Enter the UTM zone and the easting and northing of grid point 0, 0; the north arrow sets the plan’s turn.</li>
       <li><b>Backup</b> saves a file of the open drawing or of every saved drawing, to restore on any device.</li></ol></details>
   </div>
 </div></dialog>
@@ -660,6 +665,227 @@ function gpSettingsHTML(kind){
   return h;
 }
 
+/* ---------- GIS / CAD export: shared ---------- */
+function geoOf(){const g=S_('plan').geo||{};return g;}
+function geoOK(){
+  const g=geoOf(),z=+g.zone;
+  if(!(Number.isInteger(z)&&z>=1&&z<=60))return false;
+  if(g.datum==='NAD83'&&(z>23||g.hemi==='S'))return false;
+  return isFinite(parseNum(g.e0))&&isFinite(parseNum(g.n0));
+}
+function crsInfo(g){
+  const z=+g.zone,south=g.hemi==='S',nad=g.datum==='NAD83',cm=-183+6*z,invf=nad?298.257222101:298.257223563;
+  const epsg=nad?26900+z:(south?32700:32600)+z,name=nad?`NAD83 / UTM zone ${z}N`:`WGS 84 / UTM zone ${z}${south?'S':'N'}`;
+  const gcs=nad?`GEOGCS["NAD83",DATUM["North_American_Datum_1983",SPHEROID["GRS 1980",6378137,298.257222101]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]`:`GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]`;
+  const tm=`PROJECTION["Transverse_Mercator"],PARAMETER["latitude_of_origin",0],PARAMETER["central_meridian",${cm}],PARAMETER["scale_factor",0.9996],PARAMETER["false_easting",500000],PARAMETER["false_northing",${south?10000000:0}],UNIT["metre",1]`;
+  const wkt=`PROJCS["${name}",${gcs},${tm},AUTHORITY["EPSG","${epsg}"]]`;
+  const prj=nad?`PROJCS["NAD_1983_UTM_Zone_${z}N",GEOGCS["GCS_North_American_1983",DATUM["D_North_American_1983",SPHEROID["GRS_1980",6378137.0,298.257222101]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["False_Easting",500000.0],PARAMETER["False_Northing",0.0],PARAMETER["Central_Meridian",${cm}.0],PARAMETER["Scale_Factor",0.9996],PARAMETER["Latitude_Of_Origin",0.0],UNIT["Meter",1.0]]`
+    :`PROJCS["WGS_1984_UTM_Zone_${z}${south?'S':'N'}",GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137.0,298.257223563]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["False_Easting",500000.0],PARAMETER["False_Northing",${south?'10000000.0':'0.0'}],PARAMETER["Central_Meridian",${cm}.0],PARAMETER["Scale_Factor",0.9996],PARAMETER["Latitude_Of_Origin",0.0],UNIT["Meter",1.0]]`;
+  return{epsg,name,cm,a:6378137,f:1/invf,south,wkt,prj};
+}
+function utmInverse(E,N,c){
+  const k0=0.9996,a=c.a,f=c.f,e2=f*(2-f),ep2=e2/(1-e2),x=E-500000,y=c.south?N-10000000:N;
+  const M=y/k0,mu=M/(a*(1-e2/4-3*e2*e2/64-5*e2*e2*e2/256)),e1=(1-Math.sqrt(1-e2))/(1+Math.sqrt(1-e2));
+  const p1=mu+(3*e1/2-27*e1**3/32)*Math.sin(2*mu)+(21*e1*e1/16-55*e1**4/32)*Math.sin(4*mu)+(151*e1**3/96)*Math.sin(6*mu)+(1097*e1**4/512)*Math.sin(8*mu);
+  const s=Math.sin(p1),co=Math.cos(p1),t=Math.tan(p1),C1=ep2*co*co,T1=t*t,N1=a/Math.sqrt(1-e2*s*s),R1=a*(1-e2)/Math.pow(1-e2*s*s,1.5),D=x/(N1*k0);
+  const lat=p1-(N1*t/R1)*(D*D/2-(5+3*T1+10*C1-4*C1*C1-9*ep2)*D**4/24+(61+90*T1+298*C1+45*T1*T1-252*ep2-3*C1*C1)*D**6/720);
+  const lon=c.cm*Math.PI/180+(D-(1+2*T1+C1)*D**3/6+(5-2*C1+28*T1-3*C1*C1+8*ep2+24*T1*T1)*D**5/120)/co;
+  return[lat*180/Math.PI,lon*180/Math.PI];
+}
+function geoXform(){
+  const S=S_('plan'),g=S.geo,um=UNIT_MM[S.unit]/1000,th=-(+(S.north&&S.north.rot)||0)*Math.PI/180,E0=parseNum(g.e0),N0=parseNum(g.n0),c=Math.cos(th),s=Math.sin(th);
+  return(x,y)=>{const dx=x*um,dy=y*um;return[E0+dx*c+dy*s,N0-dx*s+dy*c];};
+}
+function smoothPts(P,closed){
+  if(P.length<3)return P.map(p=>[p[0],p[1]]);
+  const n=P.length,get=i=>closed?P[(i+n)%n]:P[Math.max(0,Math.min(n-1,i))],out=[],ST=8,segs=closed?n:n-1;
+  for(let i=0;i<segs;i++){
+    const p0=get(i-1),p1=get(i),p2=get(i+1),p3=get(i+2),c1=[p1[0]+(p2[0]-p0[0])/6,p1[1]+(p2[1]-p0[1])/6],c2=[p2[0]-(p3[0]-p1[0])/6,p2[1]-(p3[1]-p1[1])/6];
+    for(let k=0;k<ST;k++){const t=k/ST,u=1-t,w=[u*u*u,3*u*u*t,3*u*t*t,t*t*t];out.push([w[0]*p1[0]+w[1]*c1[0]+w[2]*c2[0]+w[3]*p2[0],w[0]*p1[1]+w[1]*c1[1]+w[2]*c2[1]+w[3]*p2[1]]);}
+  }
+  if(!closed)out.push([P[n-1][0],P[n-1][1]]);
+  return out;
+}
+/* Collects every drawn thing of one view as polygons, lines, points and texts in output coordinates.
+   Plan: X/Y (or UTM metres when real-world). Section: distance and minus depth, so depth runs downwards. */
+function gisCollect(kind,o){
+  const S=S_(kind),plan=kind==='plan',um=UNIT_MM[S.unit]/1000,sc=o.metres?um:1,geo=plan&&o.realw?geoXform():null;
+  const T=plan?(geo||((x,y)=>[x*sc,y*sc])):((x,y)=>[x*sc,-y*sc]),pm=um,pa=um*um;
+  const polys=[],lines=[],pts=[],texts=[];
+  S.items.forEach(it=>{
+    const P=it.points;if(!P.length)return;
+    const name=plan?(it.name||'Untitled'):label(kind,it),st=itemStats(it),closed=plan?it.closed&&P.length>2:it.type!=='cut'&&it.closed&&P.length>2;
+    const shape=(it.smooth&&P.length>2?smoothPts(P,!!it.closed):P).map(p=>T(p[0],p[1]));
+    const attrs=plan?{name,colour:it.color,area:st.area!=null?st.area*pa:null,perim:st.per!=null?st.per*pm:null,npts:st.n}
+      :{context:it.context,name,type:typeName(it),descr:it.desc,munsell:it.munsell,pattern:it.type==='cut'?'':patName(it.pattern),colour:it.type==='cut'?'':it.color,area:closed&&st.area!=null?st.area*pa:null,top:st.b?st.b.y0*pm:null,base:st.b?st.b.y1*pm:null};
+    if(closed)polys.push({ring:shape,a:attrs,it});
+    else if(P.length>=2)lines.push({line:shape,a:{name,kind:plan?'open line':(it.type==='cut'?'cut':'open layer'),len:st.per!=null?st.per*pm:null},it});
+    P.forEach((p,i)=>pts.push({p:T(p[0],p[1]),a:{name,label:plan?vLabel(it,i):String(i+1),kind:'measured point'},layer:'points'}));
+    if(plan&&it.mode==='bisect'&&it.bis&&bisGeom(it))lines.push({line:[T(it.bis.x0,it.bis.y0),T(it.bis.x1,it.bis.y1)],a:{name:name+' bisect line',kind:'bisect line',len:bisGeom(it).L*pm},bisect:true});
+    if(plan?(it.lshow!==false&&String(it.name||'').trim()):true){
+      const lp=plan?(it.lab&&isFinite(it.lab.x)?[it.lab.x,it.lab.y]:(c=>[c.x,c.y])(autoLabelPos(kind,it))):(closed?labelSpot(P,[]):P[Math.floor((P.length-1)/2)]);
+      texts.push({p:T(lp[0],lp[1]),t:name,size:plan?(+it.lsize||1):0.8,layerOf:it});
+    }
+  });
+  (S.gpts||[]).forEach(g=>pts.push({p:T(g.x,g.y),a:{name:g.label||'Grid point',label:gpLabel(S,g),kind:GP_SYMS[g.sym].replace(/ [⊕△●]$/,'')},layer:'grid'}));
+  if(!plan){
+    (S.objs||[]).forEach(ob=>pts.push({p:T(ob.x,ob.y),a:{name:OBJ_TYPES[ob.type].name,label:ob.label,kind:'inclusion',w:ob.w*pm,h:ob.h*pm,rot:ob.rot,ctx:ob.ctx,note:ob.note},layer:'incl',ob}));
+    if(0>=S.y0&&0<=S.y1)lines.push({line:[T(S.x0,0),T(S.x1,0)],a:{name:S.datum||'Datum',kind:'datum line',len:(S.x1-S.x0)*pm},datum:true});
+  }
+  const frame=[[S.x0,S.y0],[S.x1,S.y0],[S.x1,S.y1],[S.x0,S.y1]].map(p=>T(p[0],p[1]));
+  return{polys,lines,pts,texts,frame,S,plan,T,unit:geo?'m':(o.metres?'m':S.unit),geo:!!geo};
+}
+
+/* ---------- DXF (AutoCAD R12, ASCII) ---------- */
+const ACI=[[1,255,0,0],[2,255,255,0],[3,0,255,0],[4,0,255,255],[5,0,0,255],[6,255,0,255],[7,0,0,0],[8,128,128,128],[9,192,192,192],[30,255,127,0]];
+function aciOf(hex){const c=pcol(hex);if(!c)return 7;const r=c[0]*255,g=c[1]*255,b=c[2]*255;let best=7,bd=1e9;ACI.forEach(([n,R,G,B])=>{const d=(r-R)**2+(g-G)**2+(b-B)**2;if(d<bd){bd=d;best=n;}});return best;}
+const dxfName=s=>String(s).toUpperCase().replace(/[^A-Z0-9_$-]+/g,'_').replace(/^_+|_+$/g,'').slice(0,31)||'LAYER';
+const dxfText=s=>String(s??'').replace(/[\r\n]+/g,' ').replace(/[^\x20-\x7e]/g,ch=>'\\U+'+ch.codePointAt(0).toString(16).toUpperCase().padStart(4,'0'));
+const dn=v=>{const r=Math.round(v*1e6)/1e6;return Object.is(r,-0)?'0':String(r);};
+function makeDXF(kinds,realw){
+  const parts=kinds.map(k=>({k,d:gisCollect(k,{realw:realw&&k==='plan',metres:false})}));
+  const ext=d=>{const all=[...d.frame,...d.polys.flatMap(p=>p.ring),...d.lines.flatMap(l=>l.line),...d.pts.map(p=>p.p)];const xs=all.map(p=>p[0]),ys=all.map(p=>p[1]);return{x0:Math.min(...xs),y0:Math.min(...ys),x1:Math.max(...xs),y1:Math.max(...ys)};};
+  let off={plan:[0,0],section:[0,0]};
+  if(parts.length===2){const a=ext(parts[0].d),b=ext(parts[1].d),gap=0.25*Math.max(a.y1-a.y0,b.y1-b.y0,1);off.section=[a.x0-b.x0,a.y0-gap-b.y1];}
+  const E=[],layers=new Map(),addL=(n,c,lt)=>{if(!layers.has(n))layers.set(n,{c,lt:lt||'CONTINUOUS'});return n;};
+  const P=(...kv)=>{for(let i=0;i<kv.length;i+=2)E.push(String(kv[i]),String(kv[i+1]));};
+  let mn=[Infinity,Infinity],mx=[-Infinity,-Infinity];
+  const pt=(o,p)=>{const x=p[0]+o[0],y=p[1]+o[1];mn=[Math.min(mn[0],x),Math.min(mn[1],y)];mx=[Math.max(mx[0],x),Math.max(mx[1],y)];return[x,y];};
+  const poly=(L,o,pts,closed)=>{P(0,'POLYLINE',8,L,66,1,70,closed?1:0,10,0,20,0,30,0);pts.forEach(p=>{const q=pt(o,p);P(0,'VERTEX',8,L,10,dn(q[0]),20,dn(q[1]),30,0);});P(0,'SEQEND',8,L);};
+  const text=(L,o,p,h,s)=>{const q=pt(o,p);P(0,'TEXT',8,L,10,dn(q[0]),20,dn(q[1]),30,0,40,dn(h),1,dxfText(s));};
+  parts.forEach(({k,d})=>{
+    const o=off[k],pre=k==='plan'?'PLAN_':'SECTION_',S=d.S,span=Math.max(Math.abs(d.frame[1][0]-d.frame[0][0]),Math.abs(d.frame[3][1]-d.frame[0][1]),Math.hypot(d.frame[2][0]-d.frame[0][0],d.frame[2][1]-d.frame[0][1])/1.5),h=span*0.018;
+    const fr=addL(pre+'SHEET',8);poly(fr,o,d.frame,true);
+    const tl=d.frame[3];text(fr,o,[tl[0],tl[1]+h*1.2],h*1.6,S.title||(k==='plan'?'Plan':'Section'));
+    d.polys.forEach(p=>{const L=addL(pre+(k==='plan'?'FEATURE_':(p.it.type==='subsoil'?'SUBSOIL_':'CONTEXT_'))+dxfName(k==='plan'?p.a.name:p.it.context||p.a.name),aciOf(p.it.color));poly(L,o,p.ring,true);});
+    d.lines.forEach(l=>{
+      const L=l.bisect?addL(pre+'BISECT_LINES',7,'DASHED'):l.datum?addL(pre+'DATUM',7,'DASHED'):addL(pre+(k==='plan'?'FEATURE_':(l.it.type==='cut'?'CUT_':'CONTEXT_'))+dxfName(k==='plan'?l.a.name:l.it.context||l.a.name),l.it.type==='cut'?7:aciOf(l.it.color));
+      poly(L,o,l.line,false);
+      if(l.datum&&S.datum)text(L,o,[l.line[1][0]-h*S.datum.length*0.7,l.line[1][1]-h*1.4],h*0.8,S.datum);
+    });
+    const LP=addL(pre+'MEASURED_POINTS',8),LG=addL(pre+'GRID_POINTS',7),LT=addL(pre+'LABELS',7);
+    d.pts.forEach(p=>{
+      if(p.layer==='points'){const q=pt(o,p.p);P(0,'POINT',8,LP,10,dn(q[0]),20,dn(q[1]),30,0);return;}
+      if(p.layer==='grid'){const q=pt(o,p.p),r=h*0.5;P(0,'POINT',8,LG,10,dn(q[0]),20,dn(q[1]),30,0);P(0,'CIRCLE',8,LG,10,dn(q[0]),20,dn(q[1]),30,0,40,dn(r));P(0,'LINE',8,LG,10,dn(q[0]-r*1.6),20,dn(q[1]),30,0,11,dn(q[0]+r*1.6),21,dn(q[1]),31,0);P(0,'LINE',8,LG,10,dn(q[0]),20,dn(q[1]-r*1.6),30,0,11,dn(q[0]),21,dn(q[1]+r*1.6),31,0);if(p.a.label)text(LG,o,[p.p[0]+r*1.8,p.p[1]+r*0.6],h*0.7,p.a.label);return;}
+      if(p.layer==='incl'){
+        const ob=p.ob,L=addL(pre+'INCLUSIONS_'+dxfName(ob.type),aciOf(OBJ_TYPES[ob.type].fill==='none'?'#000':OBJ_TYPES[ob.type].fill)),a=-(ob.rot||0)*Math.PI/180,ring=[];
+        for(let i=0;i<16;i++){const t=i/16*Math.PI*2,lx=Math.cos(t)*ob.w/2,ly=Math.sin(t)*ob.h/2;ring.push(d.T(ob.x+lx*Math.cos(a)-ly*Math.sin(a),ob.y-(lx*Math.sin(a)+ly*Math.cos(a))));}
+        poly(L,o,ring,true);
+        const t=[OBJ_TYPES[ob.type].name.split(' /')[0],ob.label].filter(Boolean).join(' ');
+        text(L,o,[p.p[0]+h*0.4,p.p[1]+h*0.4],h*0.55,t);
+      }
+    });
+    d.texts.forEach(t=>{const w=dxfText(t.t).length*h*t.size*0.6;text(LT,o,[t.p[0]-w/2,t.p[1]-h*t.size*0.4],h*t.size,t.t);});
+    if(k==='plan'&&S.north&&S.north.show!==false&&!d.geo){
+      const L=addL('PLAN_NORTH',7),r=(+S.north.rot||0)*Math.PI/180,c=[d.frame[2][0]-h*2,d.frame[2][1]+h*2.5],R=(x,y)=>[c[0]+x*Math.cos(r)+y*Math.sin(r),c[1]-x*Math.sin(r)+y*Math.cos(r)];
+      poly(L,o,[R(0,h*1.6),R(h*0.6,-h*0.9),R(0,-h*0.5),R(-h*0.6,-h*0.9)],true);
+      if(S.north.label)text(L,o,R(-h*0.3,h*2.0),h,S.north.label);
+    }
+  });
+  const H=[],Q=(...kv)=>{for(let i=0;i<kv.length;i+=2)H.push(String(kv[i]),String(kv[i+1]));};
+  Q(0,'SECTION',2,'HEADER',9,'$ACADVER',1,'AC1009',9,'$EXTMIN',10,dn(mn[0]),20,dn(mn[1]),30,0,9,'$EXTMAX',10,dn(mx[0]),20,dn(mx[1]),30,0,9,'$LIMMIN',10,dn(mn[0]),20,dn(mn[1]),9,'$LIMMAX',10,dn(mx[0]),20,dn(mx[1]),0,'ENDSEC');
+  const dash=Math.max((mx[0]-mn[0])/150,1e-6);
+  Q(0,'SECTION',2,'TABLES');
+  Q(0,'TABLE',2,'LTYPE',70,2,0,'LTYPE',2,'CONTINUOUS',70,0,3,'Solid line',72,65,73,0,40,0,0,'LTYPE',2,'DASHED',70,0,3,'Dashed __ __',72,65,73,2,40,dn(dash*1.5),49,dn(dash),49,dn(-dash*0.5),0,'ENDTAB');
+  Q(0,'TABLE',2,'LAYER',70,layers.size+1,0,'LAYER',2,'0',70,0,62,7,6,'CONTINUOUS');
+  layers.forEach((v,n)=>Q(0,'LAYER',2,n,70,0,62,v.c,6,v.lt));
+  Q(0,'ENDTAB',0,'TABLE',2,'STYLE',70,1,0,'STYLE',2,'STANDARD',70,0,40,0,41,1,50,0,71,0,42,dn(1),3,'txt',4,'',0,'ENDTAB',0,'ENDSEC');
+  return H.join('\r\n')+'\r\n'+['0','SECTION','2','ENTITIES',...E,'0','ENDSEC','0','EOF'].join('\r\n')+'\r\n';
+}
+
+/* ---------- Shapefile set (zipped .shp .shx .dbf .cpg .prj) ---------- */
+function shpBytes(type,geoms){
+  const recs=geoms.map(g=>{
+    if(type===1){const dv=new DataView(new ArrayBuffer(20));dv.setInt32(0,1,true);dv.setFloat64(4,g[0],true);dv.setFloat64(12,g[1],true);return{u:new Uint8Array(dv.buffer),box:[g[0],g[1],g[0],g[1]]};}
+    const all=g.flat(),np=all.length,len=44+4*g.length+16*np,dv=new DataView(new ArrayBuffer(len));
+    const box=[Math.min(...all.map(p=>p[0])),Math.min(...all.map(p=>p[1])),Math.max(...all.map(p=>p[0])),Math.max(...all.map(p=>p[1]))];
+    dv.setInt32(0,type,true);box.forEach((v,i)=>dv.setFloat64(4+8*i,v,true));dv.setInt32(36,g.length,true);dv.setInt32(40,np,true);
+    let o=44,idx=0;g.forEach(p=>{dv.setInt32(o,idx,true);o+=4;idx+=p.length;});all.forEach(p=>{dv.setFloat64(o,p[0],true);dv.setFloat64(o+8,p[1],true);o+=16;});
+    return{u:new Uint8Array(dv.buffer),box};
+  });
+  const B=[Math.min(...recs.map(r=>r.box[0])),Math.min(...recs.map(r=>r.box[1])),Math.max(...recs.map(r=>r.box[2])),Math.max(...recs.map(r=>r.box[3]))];
+  const head=bytes=>{const dv=new DataView(new ArrayBuffer(100));dv.setInt32(0,9994,false);dv.setInt32(24,bytes/2,false);dv.setInt32(28,1000,true);dv.setInt32(32,type,true);B.forEach((v,i)=>dv.setFloat64(36+8*i,v,true));return new Uint8Array(dv.buffer);};
+  const shpLen=100+recs.reduce((a,r)=>a+8+r.u.length,0),shxLen=100+8*recs.length,shp=[head(shpLen)],shx=[head(shxLen)];
+  let off=100;
+  recs.forEach((r,i)=>{const h=new DataView(new ArrayBuffer(8));h.setInt32(0,i+1,false);h.setInt32(4,r.u.length/2,false);shp.push(new Uint8Array(h.buffer),r.u);
+    const x=new DataView(new ArrayBuffer(8));x.setInt32(0,off/2,false);x.setInt32(4,r.u.length/2,false);shx.push(new Uint8Array(x.buffer));off+=8+r.u.length;});
+  const cat=a=>{const n=a.reduce((s,x)=>s+x.length,0),o=new Uint8Array(n);let p=0;a.forEach(x=>{o.set(x,p);p+=x.length;});return o;};
+  return{shp:cat(shp),shx:cat(shx)};
+}
+function dbfBytes(fields,rows){
+  const nf=fields.length,hl=32+32*nf+1,rl=1+fields.reduce((a,f)=>a+f.len,0),out=new Uint8Array(hl+rl*rows.length+1),dv=new DataView(out.buffer),d=new Date();
+  out[0]=3;out[1]=d.getFullYear()-1900;out[2]=d.getMonth()+1;out[3]=d.getDate();dv.setUint32(4,rows.length,true);dv.setUint16(8,hl,true);dv.setUint16(10,rl,true);
+  fields.forEach((f,i)=>{const o=32+32*i;for(let j=0;j<Math.min(10,f.n.length);j++)out[o+j]=f.n.charCodeAt(j);out[o+11]=f.t.charCodeAt(0);out[o+16]=f.len;out[o+17]=f.dec||0;});
+  out[hl-1]=0x0D;
+  rows.forEach((r,ri)=>{
+    let o=hl+ri*rl;out[o++]=0x20;
+    fields.forEach(f=>{
+      const v=r[f.k];let b;
+      if(f.t==='N'){const s=v==null||v===''||!isFinite(+v)?'':(+v).toFixed(f.dec||0);b=ENC.encode((s.length>f.len?'':s).padStart(f.len,' '));}
+      else{let s=String(v??''),u=ENC.encode(s);while(u.length>f.len){s=s.slice(0,-1);u=ENC.encode(s);}b=new Uint8Array(f.len).fill(0x20);b.set(u);}
+      out.set(b,o);o+=f.len;
+    });
+  });
+  out[out.length-1]=0x1A;
+  return out;
+}
+function closeRingCW(r){
+  const q=r.map(p=>[p[0],p[1]]);const a=q[0],z=q[q.length-1];if(a[0]!==z[0]||a[1]!==z[1])q.push([a[0],a[1]]);
+  let s=0;for(let i=0;i<q.length-1;i++)s+=q[i][0]*q[i+1][1]-q[i+1][0]*q[i][1];
+  return s>0?q.reverse():q;
+}
+function makeSHPZip(kinds,realw){
+  const files=[],readme=['Field Drafting Sheet: shapefile export',`Exported ${prettyDate()}${state.doc.name?' from "'+state.doc.name+'"':''}.`,'','All coordinates and measurements are in metres.'];
+  const C=(n,len)=>({n,k:n.toLowerCase(),t:'C',len:len||80}),Nn=(n,dec,len)=>({n,k:n.toLowerCase(),t:'N',len:len||18,dec:dec??3});
+  const crs=realw&&geoOK()?crsInfo(geoOf()):null;
+  const put=(name,type,geoms,fields,rows,prj)=>{if(!geoms.length)return;const s=shpBytes(type,geoms);files.push({name:name+'.shp',data:s.shp},{name:name+'.shx',data:s.shx},{name:name+'.dbf',data:dbfBytes(fields,rows)},{name:name+'.cpg',data:'UTF-8'});if(prj)files.push({name:name+'.prj',data:prj});readme.push(`  ${name}: ${geoms.length} ${type===1?'point':type===3?'line':'polygon'}${geoms.length===1?'':'s'}`);};
+  kinds.forEach(k=>{
+    const d=gisCollect(k,{realw:!!crs&&k==='plan',metres:true}),pre=k==='plan'?'plan_':'section_',prj=k==='plan'&&crs?crs.prj:null;
+    readme.push('',k==='plan'?(crs?`PLAN layers use ${crs.name} (EPSG:${crs.epsg}); a .prj file is included.`:'PLAN layers use the site grid: X and Y in metres from grid point 0, 0. No coordinate system is attached.'):'SECTION layers use distance along the section as X and minus the depth below datum as Y, in metres. They are not georeferenced.');
+    if(k==='plan'){
+      put(pre+'features',5,d.polys.map(p=>[closeRingCW(p.ring)]),[C('NAME'),C('COLOUR',9),Nn('AREA_M2',4),Nn('PERIM_M'),Nn('NPOINTS',0,6)],d.polys.map(p=>({name:p.a.name,colour:p.a.colour,area_m2:p.a.area,perim_m:p.a.perim,npoints:p.a.npts})),prj);
+    }else{
+      put(pre+'layers',5,d.polys.map(p=>[closeRingCW(p.ring)]),[C('CONTEXT',20),C('LABEL',24),C('TYPE',12),C('DESCR',200),C('MUNSELL',20),C('PATTERN',24),C('COLOUR',9),Nn('AREA_M2',4),Nn('TOP_M'),Nn('BASE_M')],d.polys.map(p=>({context:p.a.context,label:p.a.name,type:p.a.type,descr:p.a.descr,munsell:p.a.munsell,pattern:p.a.pattern,colour:p.a.colour,area_m2:p.a.area,top_m:p.a.top,base_m:p.a.base})),null);
+    }
+    put(pre+'lines',3,d.lines.map(l=>[l.line]),[C('NAME'),C('KIND',24),Nn('LENGTH_M')],d.lines.map(l=>({name:l.a.name,kind:l.a.kind,length_m:l.a.len})),prj);
+    put(pre+'points',1,d.pts.map(p=>p.p),[C('NAME'),C('LABEL',40),C('KIND',32),Nn('WIDTH_M'),Nn('HEIGHT_M'),Nn('TILT_DEG',1,8),C('CONTEXT',20),C('NOTE',200)],d.pts.map(p=>({name:p.a.name,label:p.a.label,kind:p.a.kind,width_m:p.a.w,height_m:p.a.h,tilt_deg:p.a.rot,context:p.a.ctx,note:p.a.note})),prj);
+  });
+  readme.push('','Polygons are outlines of closed features and layers (smooth outlines are traced as dense lines).','Points include every measured point, grid points and, for the section, inclusions and finds.');
+  files.push({name:'README.txt',data:readme.join('\r\n')+'\r\n'});
+  return makeZip(files,'application/zip');
+}
+/* GeoPDF viewport for the plan page (ISO 32000 geospatial extension). */
+function geoViewport(add,b,ox,oy,PH){
+  const S=S_('plan'),c=crsInfo(geoOf()),X=geoXform(),gw=(S.x1-S.x0)*b.s,gh=(S.y1-S.y0)*b.s;
+  const bb=[(ox+b.mL)*MMPT,PH-(oy+b.mT+gh)*MMPT,(ox+b.mL+gw)*MMPT,PH-(oy+b.mT)*MMPT];
+  const g=[[S.x0,S.y0],[S.x0,S.y1],[S.x1,S.y1],[S.x1,S.y0]].map(([x,y])=>{const [E,N]=X(x,y);return utmInverse(E,N,c);});
+  const gcs=add(`<< /Type /PROJCS /EPSG ${c.epsg} /WKT ${pdfStr(c.wkt)} >>`);
+  const m=add(`<< /Type /Measure /Subtype /GEO /Bounds [0 0 0 1 1 1 1 0] /GPTS [${g.map(p=>p[0].toFixed(9)+' '+p[1].toFixed(9)).join(' ')}] /LPTS [0 0 0 1 1 1 1 0] /GCS ${gcs} 0 R /PDU [/M /SQM /DEG] >>`);
+  return ` /VP [<< /Type /Viewport /BBox [${bb.map(pf).join(' ')}] /Name ${pdfStr('Plan')} /Measure ${m} 0 R >>]`;
+}
+function geoInfo(kinds){
+  const out=[],S=S_('plan');
+  if(!kinds.includes('plan'))return[{ok:false,msg:'GeoPDF georeferences the plan. Choose “Plan and section”, or export from the plan view.'}];
+  if(!geoOK())return[{ok:false,msg:'Enter the UTM zone and the easting and northing of grid point 0, 0 below to place the plan on the map.'}];
+  const c=crsInfo(geoOf()),rot=+(S.north&&S.north.rot)||0;
+  out.push({ok:true,msg:`Georeferenced in ${c.name} (EPSG:${c.epsg}). Grid point 0, 0 is at E ${n2(parseNum(S.geo.e0))}, N ${n2(parseNum(S.geo.n0))}. ${rot?`The plan is turned ${n2(rot)}° to match its north arrow.`:'Grid north is map north, as the north arrow shows.'}`});
+  if(kinds.includes('section'))out.push({ok:true,msg:'The section page is included without georeferencing.'});
+  return out;
+}
+function geoFieldsHTML(k){
+  const o=(v,l)=>`<option value="${v}">${l}</option>`;
+  return`<div class="geoset" data-g="geo">
+    <p class="note">Where the site grid sits on the ground. Grid north is taken from the plan’s north arrow.</p>
+    <div class="geogrid">
+      <label class="fld" for="${k}-geo-datum"><span>Datum</span><select id="${k}-geo-datum" data-geo="datum">${o('NAD83','NAD83')}${o('WGS84','WGS 84')}</select></label>
+      <label class="fld" for="${k}-geo-zone"><span>UTM zone</span><input id="${k}-geo-zone" data-geo="zone" type="number" min="1" max="60" step="1" placeholder="17"></label>
+      <label class="fld" for="${k}-geo-hemi"><span>Hemisphere</span><select id="${k}-geo-hemi" data-geo="hemi">${o('N','North')}${o('S','South')}</select></label>
+      <label class="fld" for="${k}-geo-e0"><span>Easting of grid 0, 0 (m)</span><input id="${k}-geo-e0" data-geo="e0" type="text" inputmode="decimal" placeholder="e.g. 630084.5"></label>
+      <label class="fld" for="${k}-geo-n0"><span>Northing of grid 0, 0 (m)</span><input id="${k}-geo-n0" data-geo="n0" type="text" inputmode="decimal" placeholder="e.g. 4833439.2"></label>
+    </div>
+  </div>`;
+}
+
 function sample(){
   return {
     plan:{title:'Trench 3 · plan of F1 and F2',unit:'cm',north:{rot:0,show:true,label:'N'},gpXY:true,gpts:[{id:'g1',label:'GP1',x:0,y:0,sym:'peg'},{id:'g2',label:'GP2',x:200,y:0,sym:'peg'},{id:'g3',label:'TS1',x:50,y:150,sym:'station'}],x0:0,x1:200,y0:0,y1:150,minor:5,major:50,snap:1,active:'f1',items:[
@@ -709,6 +935,7 @@ function normSheet(kind,d){
   o.gpts=Array.isArray(d&&d.gpts)?d.gpts.filter(x=>x&&typeof x==='object').map(normGp):[];
   o.gpXY=!!(d&&d.gpXY);
   if(kind==='section')o.objs=Array.isArray(d&&d.objs)?d.objs.filter(x=>x&&typeof x==='object').map(normObj):[];
+  if(kind==='plan'){const gg=d&&d.geo&&typeof d.geo==='object'?d.geo:{};o.geo={datum:gg.datum==='WGS84'?'WGS84':'NAD83',zone:Number.isInteger(+gg.zone)&&+gg.zone>=1&&+gg.zone<=60?+gg.zone:17,hemi:gg.hemi==='S'?'S':'N',e0:gg.e0==null?'':String(gg.e0),n0:gg.n0==null?'':String(gg.n0)};}
   if(kind==='plan'){const n=d&&d.north&&typeof d.north==='object'?d.north:{};o.north={rot:normDeg(+n.rot||0),show:n.show!==false,label:typeof n.label==='string'?n.label:'N'};}
   return o;
 }
@@ -817,7 +1044,10 @@ const FMTS={
   xlsx:{short:'XLSX',grp:'data',mime:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'},
   json:{short:'JSON',grp:'data',mime:'application/json'},
   xml:{short:'XML',grp:'data',mime:'application/xml'},
-  txt:{short:'TXT',grp:'data',mime:'text/plain'}
+  txt:{short:'TXT',grp:'data',mime:'text/plain'},
+  dxf:{short:'DXF',grp:'cad',mime:'application/dxf'},
+  shp:{short:'SHP',grp:'cad',mime:'application/zip',ext:'zip',suffix:'-shapefiles'},
+  geopdf:{short:'GeoPDF',grp:'page',mime:'application/pdf',ext:'pdf',suffix:'-geo'}
 };
 const DATA_INFO={
   csv:'One row per measured point, with its drawing, feature or context, point number and both measurements. Opens in Excel, Numbers or Google Sheets.',
@@ -1691,6 +1921,7 @@ function newItem(kind){
 const pf=v=>{const n=Math.round((+v||0)*1000)/1000;return String(Object.is(n,-0)?0:n);};
 const WIN={'€':128,'‚':130,'„':132,'…':133,'‘':145,'’':146,'“':147,'”':148,'•':149,'–':150,'—':151,'™':153};
 const pdfText=t=>String(t??'').replace(/→/g,'->').replace(/←/g,'<-');
+function pdfUni(t){let h='FEFF';for(const ch of String(t||'')){const c=ch.codePointAt(0);if(c>0xffff){const v=c-0x10000;h+=(0xd800+(v>>10)).toString(16).padStart(4,'0')+(0xdc00+(v&1023)).toString(16).padStart(4,'0');}else h+=c.toString(16).padStart(4,'0');}return'<'+h.toUpperCase()+'>';}
 function pdfStr(t){
   let o='';
   for(const ch of pdfText(t)){
@@ -1836,7 +2067,7 @@ function layoutFor(kind){
   const pageTxt=ptxt==='this custom page'?(pdfOpts.cu==='in'?`a custom ${n2(best.pw/25.4)} × ${n2(best.ph/25.4)} in page`:`a custom ${n2(best.pw)} × ${n2(best.ph)} mm page`):`${ptxt} ${best.orient}`;
   return{ok:true,kind,...best,ratio,scaleTxt,dw,dh,ptxt:pageTxt,msg:`${name}: ${scaleTxt}, ${dw} × ${dh} mm on ${pageTxt}${regTxt}.`};
 }
-function makePDF(layouts){
+function makePDF(layouts,popt={}){
   const objs=[];const add=v=>{objs.push(v);return objs.length;};const reserve=()=>add(null);
   const stream=(dict,data)=>`<< ${dict} /Length ${data.length} >>\nstream\n${data}\nendstream`;
   const catId=reserve(),pagesId=reserve(),resId=reserve();
@@ -1895,14 +2126,15 @@ function makePDF(layouts){
     if(L.reg&&L.regSame)drawReg(out,oy+b.H+5);
     footer(out,note);pages.push(out.join('\n'));
     if(L.reg&&!L.regSame){const o2=[];drawReg(o2,PMARGIN);footer(o2,note);pages.push(o2.join('\n'));}
-    pages.forEach(c=>{const cid=add(stream('',c));pageIds.push(add(`<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 ${pf(PW)} ${pf(PH)}] /Resources ${resId} 0 R /Contents ${cid} 0 R >>`));});
+    const vp=popt.geo&&L.kind==='plan'&&geoOK()?geoViewport(add,b,ox,oy,PH):'';
+    pages.forEach((c,pi)=>{const cid=add(stream('',c));pageIds.push(add(`<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 ${pf(PW)} ${pf(PH)}] /Resources ${resId} 0 R /Contents ${cid} 0 R${pi===0?vp:''} >>`));});
   });
   const dict=(m,f)=>Object.values(m).map(f).join(' ');
   objs[resId-1]=`<< /ProcSet [/PDF /Text] /Font << ${Object.keys(fontIds).map(k=>`/${k} ${fontIds[k]} 0 R`).join(' ')} >> /ExtGState << ${dict(gsMap,g=>`/${g.name} ${g.id} 0 R`)} >> /Pattern << ${dict(patIds,q=>`/${q.name} ${q.id} 0 R`)} >> >>`;
   objs[pagesId-1]=`<< /Type /Pages /Kids [${pageIds.map(i=>i+' 0 R').join(' ')}] /Count ${pageIds.length} >>`;
   objs[catId-1]=`<< /Type /Catalog /Pages ${pagesId} 0 R >>`;
-  const infoId=add(`<< /Title ${pdfStr(layouts.map(l=>S_(l.kind).title).join(' / '))} /Creator (Field Drafting Sheet) >>`);
-  let out='%PDF-1.4\n%\xE2\xE3\xCF\xD3\n';const offs=[];
+  const infoId=add(`<< /Title ${pdfUni(layouts.map(l=>S_(l.kind).title).join(' / '))} /Creator (Field Drafting Sheet) >>`);
+  let out=(popt.geo?'%PDF-1.7':'%PDF-1.4')+'\n%\xE2\xE3\xCF\xD3\n';const offs=[];
   objs.forEach((o,i)=>{offs.push(out.length);out+=`${i+1} 0 obj\n${o}\nendobj\n`;});
   const xref=out.length;
   out+=`xref\n0 ${objs.length+1}\n0000000000 65535 f \n`+offs.map(o=>String(o).padStart(10,'0')+' 00000 n \n').join('');
@@ -1931,6 +2163,7 @@ function exportPanelHTML(k){
     <div class="fmtpick" role="radiogroup" aria-label="File type">
       <div class="fmtrow"><span>Drawing</span>${chips(['pdf','docx','png','jpg','mp4'])}</div>
       <div class="fmtrow"><span>Data</span>${chips(['csv','xlsx','json','xml','txt'])}</div>
+      <div class="fmtrow"><span>GIS / CAD</span>${chips(['dxf','shp','geopdf'])}</div>
     </div>
     <div class="pdf-grid">
       <label class="fld" for="${k}-pdf-what"><span>Drawings</span><select id="${k}-pdf-what" data-pdf="what">${o('this',k==='plan'?'This plan':'This section')}${o('both','Plan and section')}</select></label>
@@ -1943,10 +2176,12 @@ function exportPanelHTML(k){
       <label class="fld" data-g="px" for="${k}-pdf-px"><span>Image size</span><select id="${k}-pdf-px" data-pdf="px">${PX_PRESETS.map(p=>o(p[0],p[1])).join('')}</select></label>
       <label class="fld" data-g="custompx" for="${k}-pdf-pw"><span>Width (px)</span><input id="${k}-pdf-pw" data-pdf="pw" type="number" min="16" max="8000" step="1" inputmode="numeric"></label>
       <label class="fld" data-g="custompx" for="${k}-pdf-ph"><span>Height (px)</span><input id="${k}-pdf-ph" data-pdf="ph" type="number" min="16" max="8000" step="1" inputmode="numeric"></label>
+      ${geoFieldsHTML(k)}
       <label class="fld" data-g="video" for="${k}-pdf-dur"><span>Video length</span><select id="${k}-pdf-dur" data-pdf="dur">${[4,6,8,10,15,20,30].map(s=>o(s,s+' seconds')).join('')}</select></label>
     </div>
     <div class="checks">
       <label class="chk" data-g="page" for="${k}-pdf-reg"><input type="checkbox" id="${k}-pdf-reg" data-pdf="reg">Include register table</label>
+      <label class="chk" data-g="cad" for="${k}-pdf-realw"><input type="checkbox" id="${k}-pdf-realw" data-pdf="realw">Use real-world UTM coordinates for the plan</label>
       <label class="chk" data-g="drawn" for="${k}-pdf-pts"><input type="checkbox" id="${k}-pdf-pts" data-pdf="pts">Mark measured points</label>
     </div>
     <div class="pdf-info" id="${k}-pdf-info"></div>
@@ -1965,7 +2200,17 @@ function exportInfo(kind,f){
   const F=FMTS[f],kinds=pdfKinds(kind);
   if(F.grp==='page'){
     if(!paperDims())return[{ok:false,msg:'Enter a page width and height between 50 and 2000 mm (2 to 78 in).'}];
+    if(f==='geopdf')return kinds.map(layoutFor).concat(geoInfo(kinds));
     return kinds.map(k=>{const l=layoutFor(k);if(!l.ok||f==='pdf')return l;return{ok:true,msg:`${kindName(k)}: ${l.scaleTxt}, ${l.dw} × ${l.dh} mm on ${l.ptxt}${l.reg?', register table below':''}.`};});
+  }
+  if(F.grp==='cad'){
+    const bad=kinds.filter(k=>!sheetOK(k));if(bad.length)return[{ok:false,msg:`${kindName(bad[0])}: fix the sheet settings first.`}];
+    const out=[],rw=!!pdfOpts.realw&&kinds.includes('plan');
+    if(pdfOpts.realw&&!geoOK())out.push({ok:false,msg:'Enter the UTM zone and the easting and northing of grid point 0, 0 below, or untick real-world coordinates.'});
+    const planCoords=rw&&geoOK()?`${crsInfo(geoOf()).name} metres`:(f==='shp'?'site-grid metres from grid point 0, 0':`site-grid ${S_('plan').unit} from grid point 0, 0`);
+    if(f==='dxf')out.push({ok:true,msg:`AutoCAD DXF (R12) for AutoCAD, QGIS, LibreCAD and most CAD programs. One layer per feature or context, plus layers for measured points, bisect lines, grid points, inclusions and labels.${kinds.includes('plan')?` Plan in ${planCoords}.`:''}${kinds.includes('section')?` Section in ${S_('section').unit}, with depth drawn downwards (Y = −depth)${kinds.length>1?', placed below the plan':''}.`:''} Outlines only; soil fills are not included.`});
+    else out.push({ok:true,msg:`Zipped shapefile set for QGIS or ArcGIS: polygons, lines and points with their attributes (names, contexts, Munsell colours, areas, notes). All measurements in metres.${kinds.includes('plan')?` Plan in ${planCoords}${rw&&geoOK()?', with a .prj file':''}.`:''}${kinds.includes('section')?' Section uses distance along as X and minus depth as Y.':''}`});
+    return out;
   }
   if(F.grp==='px'){
     const bad=kinds.filter(k=>!sheetOK(k));if(bad.length)return[{ok:false,msg:`${kindName(bad[0])}: fix the sheet settings first.`}];
@@ -1992,7 +2237,8 @@ function syncPdfPanel(kind){
   const f=pdfOpts.fmt,F=FMTS[f];
   P.querySelectorAll('.fmt').forEach(b=>b.setAttribute('aria-checked',b.dataset.fmt===f));
   P.querySelectorAll('[data-pdf]').forEach(el=>{const k=el.dataset.pdf;if(el.type==='checkbox')el.checked=!!pdfOpts[k];else if(el!==document.activeElement)el.value=pdfOpts[k];});
-  const show={page:F.grp==='page',custompaper:F.grp==='page'&&pdfOpts.paper==='custom',px:F.grp==='px',custompx:F.grp==='px'&&pdfOpts.px==='custom',video:f==='mp4',drawn:F.grp!=='data'};
+  const show={page:F.grp==='page',custompaper:F.grp==='page'&&pdfOpts.paper==='custom',px:F.grp==='px',custompx:F.grp==='px'&&pdfOpts.px==='custom',video:f==='mp4',drawn:F.grp==='page'||F.grp==='px',cad:F.grp==='cad',geo:f==='geopdf'||(F.grp==='cad'&&!!pdfOpts.realw)};
+  const G=S_('plan').geo||{};P.querySelectorAll('[data-geo]').forEach(el=>{if(el!==document.activeElement)el.value=G[el.dataset.geo]??'';});
   P.querySelectorAll('[data-g]').forEach(el=>el.hidden=!show[el.dataset.g]);
   P.querySelector('.checks').hidden=F.grp==='data';
   $(`#${kind}-pdf-info`).innerHTML=exportInfo(kind,f).map(l=>`<div class="${l.ok?'':'bad'}">${esc(l.msg)}</div>`).join('');
@@ -2377,6 +2623,9 @@ async function doExport(kind){
   try{
     switch(f){
       case'pdf':blob=new Blob([makePDF(kinds.map(layoutFor))],{type:F.mime});break;
+      case'geopdf':blob=new Blob([makePDF(kinds.map(layoutFor),{geo:true})],{type:F.mime});break;
+      case'dxf':blob=new Blob([makeDXF(kinds,!!pdfOpts.realw&&geoOK())],{type:F.mime});break;
+      case'shp':blob=makeSHPZip(kinds,!!pdfOpts.realw&&geoOK());break;
       case'docx':blob=await makeDOCX(kinds.map(layoutFor));break;
       case'png':case'jpg':blob=await makeImage(kinds,f);break;
       case'mp4':blob=await makeMP4(kinds,setProg);break;
@@ -2389,7 +2638,7 @@ async function doExport(kind){
   }catch(e){msg.textContent=(e&&e.message)||'The file could not be built.';go.disabled=false;prog.hidden=true;syncPdfPanel(kind);return;}
   prog.hidden=true;msg.textContent='Preparing…';
   try{
-    const how=await saveFile(`${fileBase(kind)}.${f}`,blob,F.mime);
+    const how=await saveFile(`${fileBase(kind)}${F.suffix||''}.${F.ext||f}`,blob,F.mime);
     msg.textContent=`${F.short} ${SAVED_MSG[how]}`;
   }catch(e){
     const c=e&&e.code;
@@ -2416,6 +2665,9 @@ async function doExport(kind){
     if(t.type==='checkbox')pdfOpts[k]=t.checked;else if(t.type==='number'){if(t.value==='')return;pdfOpts[k]=+t.value;}else pdfOpts[k]=t.value;
     if(k==='px'&&t.value!=='custom'){const d=pxDims();pdfOpts.pw=d[0];pdfOpts.ph=d[1];}
     persist();$(`#${kind}-pdf-msg`).textContent='';syncPdfPanel(kind);};
+  const updGeo=e=>{const t=e.target,k=t.dataset.geo;if(!k)return;const S=S_('plan');if(!S.geo)S.geo={datum:'NAD83',zone:17,hemi:'N',e0:'',n0:''};
+    S.geo[k]=k==='zone'?(t.value===''?'':Math.round(+t.value)):t.value;save();try{updDocState();}catch(err){}$(`#${kind}-pdf-msg`).textContent='';syncPdfPanel(kind);};
+  P.addEventListener('input',updGeo);P.addEventListener('change',updGeo);
   P.addEventListener('change',upd);P.addEventListener('input',e=>{if(e.target.type==='number')upd(e);});
 });
 
