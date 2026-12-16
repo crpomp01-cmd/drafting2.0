@@ -30,7 +30,7 @@ WHAT'S IN THIS FOLDER
 
 4. UPDATING LATER
   a. Upload the new index.html to the repository (Add file > Upload files).
-  b. Edit sw.js and change VERSION, e.g. 'fds-4' to 'fds-5', then commit.
+  b. Edit sw.js and change VERSION, e.g. 'fds-7' to 'fds-8', then commit.
   c. Open the app on your phone twice: the first launch downloads the update.
 
 TROUBLESHOOTING
